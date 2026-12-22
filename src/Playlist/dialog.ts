@@ -208,6 +208,9 @@ class Dialog {
 
         this.playlist.looping = !this.playlist.looping;
         loopBtn?.classList.toggle("active", this.playlist.looping);
+
+        // Looping can enable previous/next on the first/last track
+        this.player.syncMediaSession();
     };
 
     private toggleDragging = (e: MouseEvent) => {

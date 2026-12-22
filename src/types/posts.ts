@@ -6,6 +6,8 @@ type Video = {
     id: string;
     isAlive?: boolean;
     title?: string;
+    // Channel name, from oEmbed's author_name
+    author?: string;
 };
 
 interface Thread {

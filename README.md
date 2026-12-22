@@ -9,6 +9,7 @@ A userscript that wraps all YouTube links in a 4chan (or Warosu) thread into a p
 - Validates each link so only playable videos are queued
 - Draggable dialog with track listing, track titles, and active track highlighting
 - Previous / Next track controls and loop toggle
+- OS media controls (media keys, MPRIS, Windows/macOS media overlays) drive the playlist, including previous / next; can be turned off from the userscript manager menu
 - Members-only video detection with automatic skip
 - Video title fetching and prefetching around the current track
 - Remembers last played track and dialog position across sessions

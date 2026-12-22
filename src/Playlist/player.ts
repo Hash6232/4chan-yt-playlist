@@ -1,6 +1,8 @@
 import C from "../config";
 import { Dialog } from "./dialog";
 import { Playlist } from "./playlist";
+import { MediaSessionBridge } from "./mediaSession";
+import type { MediaSessionSource } from "./mediaSession";
 import {
     extractId,
     loadHistory,
@@ -29,7 +31,11 @@ const enum ErrorMessages {
     ALL_DEAD = "All videos in playlist are unavailable.",
 }
 
-class Player {
+// How long a requested video may take to report playing/paused/ended before
+// it no longer counts as loading.
+const LOAD_TIMEOUT = 15000;
+
+class Player implements MediaSessionSource {
     private apiInit: boolean = false;
     private apiFail: boolean = false;
 
@@ -37,9 +43,16 @@ class Player {
     private playlist: Playlist | undefined;
     private player: YT.Player | undefined;
     private consecutiveErrors = 0;
+    private mediaSession: MediaSessionBridge;
+
+    // Set while a video was requested and hasn't started yet: covers the gap
+    // between videos, so the OS controls don't flick to paused.
+    private loading = false;
+    private loadTimer = 0;
 
     constructor(parent: Dialog) {
         this.dialog = parent;
+        this.mediaSession = new MediaSessionBridge(this);
     }
 
     get isAPIInitialized() {
@@ -47,41 +60,134 @@ class Player {
     }
 
     play(track?: string) {
-        if (typeof track === "string") {
-            this.player?.loadVideoById(track);
+        if (typeof track === "string" && this.player) {
+            this.setLoading(true);
+            this.player.loadVideoById(track);
+        }
+    }
+
+    syncMediaSession() {
+        this.mediaSession.sync();
+    }
+
+    // MediaSessionSource
+
+    currentTrack() {
+        if (!this.playlist?.track) return undefined;
+        return this.playlist.findTrackById(this.playlist.track);
+    }
+
+    videoData() {
+        try {
+            const data = this.player?.getVideoData?.();
+            return {
+                title: data?.title || undefined,
+                author: data?.author || undefined,
+            };
+        } catch {
+            return {};
+        }
+    }
+
+    isPlaying() {
+        const state = this.state();
+        return (
+            state === YT.PlayerState.PLAYING ||
+            state === YT.PlayerState.BUFFERING
+        );
+    }
+
+    isLoading() {
+        return this.loading;
+    }
+
+    hasPrev() {
+        return this.adjacentIndex(-1) !== null;
+    }
+
+    hasNext() {
+        return this.adjacentIndex(1) !== null;
+    }
+
+    resume() {
+        this.player?.playVideo();
+    }
+
+    pause() {
+        // Pausing during the gap between videos must stop the next one too
+        this.setLoading(false);
+        this.player?.pauseVideo();
+        this.syncMediaSession();
+    }
+
+    currentTime() {
+        try {
+            return this.player?.getCurrentTime?.() || 0;
+        } catch {
+            return 0;
+        }
+    }
+
+    duration() {
+        try {
+            return this.player?.getDuration?.() || 0;
+        } catch {
+            return 0;
+        }
+    }
+
+    seekTo(seconds: number) {
+        this.player?.seekTo(seconds, true);
+        this.syncMediaSession();
+    }
+
+    private state() {
+        try {
+            return this.player?.getPlayerState?.();
+        } catch {
+            return undefined;
+        }
+    }
+
+    // Index prev()/next() would play, or null when they'd do nothing.
+    private adjacentIndex(step: 1 | -1): number | null {
+        const tracks = this.playlist?.tracks;
+        if (!this.playlist || !tracks || tracks.length === 0) return null;
+
+        const track = this.playlist.findTrackById(this.playlist.track);
+        if (!track) return 0;
+
+        const idx = tracks.indexOf(track);
+        const target = idx + step;
+        if (target >= 0 && target < tracks.length) return target;
+        if (!this.playlist.looping) return null;
+        return (target + tracks.length) % tracks.length;
+    }
+
+    private setLoading(state: boolean) {
+        this.loading = state;
+        clearTimeout(this.loadTimer);
+        this.loadTimer = 0;
+
+        if (state) {
+            this.loadTimer = window.setTimeout(() => {
+                this.loading = false;
+                this.loadTimer = 0;
+                this.syncMediaSession();
+            }, LOAD_TIMEOUT);
         }
     }
 
     prev() {
-        if (!this.playlist) return;
-
-        const tracks = this.playlist.tracks;
-        if (!tracks || tracks.length === 0) return;
-
-        const track = this.playlist.findTrackById(this.playlist.track);
-        if (!track) return this.play(tracks[0].id);
-
-        const idx = tracks.indexOf(track);
-        const prevIndex = idx > 0 ? idx - 1 : tracks.length - 1;
-        if (idx > 0 || this.playlist.looping) {
-            this.play(tracks[prevIndex].id);
-        }
+        const idx = this.adjacentIndex(-1);
+        if (idx !== null && this.playlist)
+            this.play(this.playlist.tracks[idx].id);
     }
 
     next() {
-        if (!this.playlist) return;
-
-        const tracks = this.playlist.tracks;
-        if (!tracks || tracks.length === 0) return;
-
-        const track = this.playlist.findTrackById(this.playlist.track);
-        if (!track) return this.play(tracks[0].id);
-
-        const idx = tracks.indexOf(track);
-        const nextIndex = idx < tracks.length - 1 ? idx + 1 : 0;
-        if (idx < tracks.length - 1 || this.playlist.looping) {
-            this.play(tracks[nextIndex].id);
-        }
+        const idx = this.adjacentIndex(1);
+        if (idx !== null && this.playlist)
+            this.play(this.playlist.tracks[idx].id);
     }
 
     injectAPI() {
@@ -143,6 +249,19 @@ class Player {
     };
 
     private handleTrackUpdate = (e: YT.OnStateChangeEvent) => {
+        if (
+            e.data === YT.PlayerState.PLAYING ||
+            e.data === YT.PlayerState.PAUSED ||
+            e.data === YT.PlayerState.ENDED
+        ) {
+            this.setLoading(false);
+        }
+
+        this.updateTrack(e);
+        this.syncMediaSession();
+    };
+
+    private updateTrack(e: YT.OnStateChangeEvent) {
         // If video has finished playing
         if (e.data === YT.PlayerState.ENDED) {
             this.next();
@@ -170,7 +289,7 @@ class Player {
             // Fetch titles around current track
             this.playlist?.prefetchTitles();
         }
-    };
+    }
 
     private isUnplayableVideo(player: YT.Player): boolean {
         return !player.playerInfo.progressState.allowSeeking;
@@ -228,6 +347,8 @@ class Player {
 
         if (this.consecutiveErrors >= trackCount) {
             printWarning(ErrorMessages.ALL_DEAD, true);
+            this.setLoading(false);
+            this.syncMediaSession();
             return;
         }
 

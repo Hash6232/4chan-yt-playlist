@@ -21,12 +21,18 @@ export async function isVideoAlive(videoId: string) {
     return headers.then((res) => res.ok).catch(() => false);
 }
 
-export async function getTitleById(videoId: string): Promise<string> {
+export type VideoInfo = { title: string; author?: string };
+
+export async function getVideoInfo(videoId: string): Promise<VideoInfo> {
     const url = YOUTUBE_API_BASEURL + videoId + "&format=json";
     const response = await fetch(url);
     if (!response.ok) return Promise.reject(videoId);
     const data = await response.json();
     if (!data.title || typeof data.title !== "string")
         return Promise.reject(videoId);
-    return data.title;
+    const author =
+        typeof data.author_name === "string" && data.author_name
+            ? data.author_name
+            : undefined;
+    return { title: data.title, author };
 }

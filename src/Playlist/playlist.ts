@@ -2,7 +2,8 @@ import C from "../config";
 import { Dialog } from "./dialog";
 import { Player } from "./player";
 import { getVideos } from "../Thread/posts";
-import { getTitleById, loadHistory, YOUTUBE_VIDEO_ID_REGEX } from "../utils";
+import { getVideoInfo, loadHistory, YOUTUBE_VIDEO_ID_REGEX } from "../utils";
+import type { VideoInfo } from "../utils";
 import type { Video } from "../types";
 
 class Playlist {
@@ -70,8 +71,11 @@ class Playlist {
         while (playlist.lastChild) playlist.removeChild(playlist.lastChild);
 
         this._tracks = getVideos();
-        if (this.tracks.length < 1) return;
-        this.tracks.forEach(this.addTrackToPlaylist);
+        if (this.tracks.length > 0)
+            this.tracks.forEach(this.addTrackToPlaylist);
+
+        // New posts can give the last track a successor
+        this.player?.syncMediaSession();
     }
 
     setPlayer(input: Player) {
@@ -120,9 +124,9 @@ class Playlist {
                     // Skip fetch if already available
                     return Promise.resolve(video.title);
                 } else {
-                    const title = await getTitleById(video.id);
-                    this.setTitle(video.id, title);
-                    return title;
+                    const info = await getVideoInfo(video.id);
+                    this.setInfo(video.id, info);
+                    return info.title;
                 }
             });
 
@@ -152,10 +156,10 @@ class Playlist {
                         return;
                     }
 
-                    getTitleById(videoId).then((title) => {
+                    getVideoInfo(videoId).then((info) => {
                         if (titleEl.textContent === videoId) {
-                            titleEl.textContent = title;
-                            this.setTitle(videoId, title);
+                            titleEl.textContent = info.title;
+                            this.setInfo(videoId, info);
                         }
                     });
                 }
@@ -164,10 +168,12 @@ class Playlist {
         );
     }
 
-    private setTitle = (videoId: string, title: string) => {
+    private setInfo = (videoId: string, { title, author }: VideoInfo) => {
         for (const track of this.tracks) {
             if (track.id === videoId && !!title) {
                 track.title = title;
+                if (author) track.author = author;
+                if (videoId === this._track) this.player?.syncMediaSession();
                 return;
             }
         }

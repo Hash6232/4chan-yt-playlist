@@ -12,7 +12,9 @@
     ],
     "grant": [
       "GM_setValue",
-      "GM_getValue"
+      "GM_getValue",
+      "GM_registerMenuCommand",
+      "GM_unregisterMenuCommand"
     ],
     "run-at": "document-body",
     "downloadURL": "https://github.com/Hash6232/4chan-yt-playlist/releases/latest/download/4chan-yt-playlist.min.user.js",

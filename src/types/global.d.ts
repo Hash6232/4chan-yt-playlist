@@ -28,6 +28,12 @@ declare global {
                     allowSeeking: boolean;
                 };
             };
+            // Undocumented, but present on the IFrame API player.
+            getVideoData?(): {
+                video_id?: string;
+                title?: string;
+                author?: string;
+            };
         }
     }
 }
