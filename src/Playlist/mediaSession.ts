@@ -16,6 +16,10 @@ import type { Video } from "../types";
 //   audible to Firefox, silent to people. YouTube's frame re-wins whenever its
 //   sound comes back, so every 2 s a second clip is started and the first one
 //   stopped 500 ms later, re-claiming the session without ever going quiet.
+//   The same swap is done once more when playback stops, before going quiet:
+//   Firefox never drops the iframe's session, and if it's the active one when
+//   the page is left, the OS keeps showing the last track for good. The
+//   page's own session is torn down with the page, taking the entry with it.
 
 export interface MediaSessionSource {
     currentTrack(): Video | undefined;
@@ -138,11 +142,7 @@ class MediaSessionBridge {
 
         const track = this.source.currentTrack();
         const playing = this.source.isPlaying();
-        // Between videos the player reports nothing or "unstarted": keep the clip
-        // running, so the controls don't flick to paused and back.
-        const running =
-            playing ||
-            (this.source.isLoading() && !!this.silence && !this.silence.paused);
+        const running = this.isRunning();
 
         // Create the clips on first playback, which follows a click on the page
         // (the playlist shortcut), so autoplay rules let them play.
@@ -163,16 +163,17 @@ class MediaSessionBridge {
                 .catch((e) =>
                     printWarning(`media session: silent clip refused: ${e}`),
                 );
+        } else if (!running && this.reclaimEnabled && !this.silence.paused) {
+            // Firefox: take the session back one last time, then go quiet.
+            // swap() pauses the clips once it's done.
+            if (!this.swapping) this.swap();
         } else if (!running) {
             this.silence.pause();
             this.spare.pause();
         }
 
         if (this.reclaimEnabled && running && !this.reclaimTimer) {
-            this.reclaimTimer = window.setInterval(
-                this.reclaim,
-                RECLAIM_INTERVAL,
-            );
+            this.reclaimTimer = window.setInterval(this.swap, RECLAIM_INTERVAL);
         } else if (!running && this.reclaimTimer) {
             clearInterval(this.reclaimTimer);
             this.reclaimTimer = 0;
@@ -237,6 +238,15 @@ class MediaSessionBridge {
         this.syncPosition();
     }
 
+    // Between videos the player reports nothing or "unstarted": keep the clip
+    // running, so the controls don't flick to paused and back.
+    private isRunning() {
+        return (
+            this.source.isPlaying() ||
+            (this.source.isLoading() && !!this.silence && !this.silence.paused)
+        );
+    }
+
     // The browser extrapolates while playing, so only a jump (seek, stall, new
     // track) or a play/pause change needs sending.
     private syncPosition = () => {
@@ -272,8 +282,9 @@ class MediaSessionBridge {
         }
     };
 
-    // Firefox: start the spare, then stop the old one, so the page never goes quiet.
-    private reclaim = () => {
+    // Firefox: start the spare, then stop the old one, so the page never goes
+    // quiet. If playback stopped meanwhile, stop the new one too.
+    private swap = () => {
         const from = this.silence;
         const to = this.spare;
         if (!from || !to || from.paused || this.swapping) return;
@@ -289,8 +300,12 @@ class MediaSessionBridge {
                     from.pause();
                     this.silence = to;
                     this.spare = from;
+                    if (!this.isRunning()) to.pause();
                 }, RECLAIM_OVERLAP),
-            () => (this.swapping = false),
+            () => {
+                this.swapping = false;
+                if (!this.isRunning()) from.pause();
+            },
         );
     };
 
