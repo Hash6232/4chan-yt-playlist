@@ -16,10 +16,11 @@ import type { Video } from "../types";
 //   audible to Firefox, silent to people. YouTube's frame re-wins whenever its
 //   sound comes back, so every 2 s a second clip is started and the first one
 //   stopped 500 ms later, re-claiming the session without ever going quiet.
-//   The same swap is done once more when playback stops, before going quiet:
-//   Firefox never drops the iframe's session, and if it's the active one when
-//   the page is left, the OS keeps showing the last track for good. The
-//   page's own session is torn down with the page, taking the entry with it.
+//
+// navigator.mediaSession is only read once the radio plays: in Firefox the
+// read itself creates the page's session, which then keeps the tab in the OS
+// controls after any of the page's media stops (a post's video played in a
+// tab where the radio never ran left its entry behind).
 
 export interface MediaSessionSource {
     currentTrack(): Video | undefined;
@@ -49,7 +50,6 @@ type Action = Extract<
     | "seekforward"
 >;
 
-const SETTING_KEY = "OS Media Controls";
 const ALBUM = "Thread playlist";
 const RECLAIM_INTERVAL = 2000;
 const RECLAIM_OVERLAP = 500;
@@ -83,13 +83,12 @@ function silentWavUrl() {
 }
 
 class MediaSessionBridge {
-    private readonly ms =
-        "mediaSession" in navigator ? navigator.mediaSession : null;
+    // `in` doesn't create the session; reading the property does (see above).
+    private readonly supported = "mediaSession" in navigator;
+    private ms: MediaSession | null = null;
     private readonly reclaimEnabled = /\bFirefox\//.test(navigator.userAgent);
 
     private source: MediaSessionSource;
-    private enabled: boolean;
-    private menuCommand: string | undefined;
 
     private silence: HTMLAudioElement | null = null;
     private spare: HTMLAudioElement | null = null;
@@ -130,23 +129,22 @@ class MediaSessionBridge {
 
     constructor(source: MediaSessionSource) {
         this.source = source;
-        this.enabled = GM_getValue<boolean>(SETTING_KEY, true) !== false;
-        this.registerMenuCommand();
     }
 
     // Call on every state change: play/pause/buffering/ended, track change,
     // title/channel known, loop toggled, playlist updated.
     sync() {
-        const ms = this.ms;
-        if (!ms || !this.enabled) return;
+        if (!this.supported) return;
 
         const track = this.source.currentTrack();
         const playing = this.source.isPlaying();
         const running = this.isRunning();
 
-        // Create the clips on first playback, which follows a click on the page
-        // (the playlist shortcut), so autoplay rules let them play.
+        // Create the clips and the session on first playback, which follows a
+        // click on the page (the playlist shortcut), so autoplay rules let the
+        // clips play.
         if (!this.silence && !(playing && track)) return;
+        const ms = (this.ms ??= navigator.mediaSession);
         if (!this.silence || !this.spare) {
             this.url = silentWavUrl();
             [this.silence, this.spare] = [0, 1].map(() => {
@@ -163,10 +161,6 @@ class MediaSessionBridge {
                 .catch((e) =>
                     printWarning(`media session: silent clip refused: ${e}`),
                 );
-        } else if (!running && this.reclaimEnabled && !this.silence.paused) {
-            // Firefox: take the session back one last time, then go quiet.
-            // swap() pauses the clips once it's done.
-            if (!this.swapping) this.swap();
         } else if (!running) {
             this.silence.pause();
             this.spare.pause();
@@ -309,36 +303,6 @@ class MediaSessionBridge {
         );
     };
 
-    private clear() {
-        const ms = this.ms;
-        if (!ms) return;
-
-        clearInterval(this.reclaimTimer);
-        clearInterval(this.positionTimer);
-        this.reclaimTimer = this.positionTimer = 0;
-
-        for (const a of [this.silence, this.spare]) {
-            a?.pause();
-            a?.removeAttribute("src");
-            a?.load();
-        }
-        this.silence = this.spare = null;
-        if (this.url) URL.revokeObjectURL(this.url);
-        this.url = "";
-
-        for (const a of Object.keys(this.handlers) as Action[])
-            this.setHandler(a, null);
-        this.handlersOn = new Map();
-
-        try {
-            ms.metadata = null;
-            ms.playbackState = "none";
-            ms.setPositionState();
-        } catch {}
-        this.metaKey = "";
-        this.posSent = null;
-    }
-
     private setHandler(action: Action, fn: MediaSessionActionHandler | null) {
         const on = !!fn;
         if ((this.handlersOn.get(action) ?? false) === on) return;
@@ -352,32 +316,6 @@ class MediaSessionBridge {
     private clamp(t: number) {
         return Math.min(Math.max(0, t), this.source.duration());
     }
-
-    // The clip shows up as an extra stream in the user's mixer: let them turn
-    // the whole thing off from the userscript manager's menu.
-    private registerMenuCommand() {
-        if (!this.ms || typeof GM_registerMenuCommand !== "function") return;
-
-        if (
-            this.menuCommand !== undefined &&
-            typeof GM_unregisterMenuCommand === "function"
-        ) {
-            GM_unregisterMenuCommand(this.menuCommand);
-        }
-
-        const caption = `OS media controls: ${this.enabled ? "on" : "off"}`;
-        this.menuCommand = GM_registerMenuCommand(caption, this.toggleSetting);
-    }
-
-    private toggleSetting = () => {
-        this.enabled = !this.enabled;
-        GM_setValue(SETTING_KEY, this.enabled);
-
-        if (this.enabled) this.sync();
-        else this.clear();
-
-        this.registerMenuCommand();
-    };
 }
 
 export { MediaSessionBridge };

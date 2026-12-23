@@ -249,6 +249,12 @@ class Player implements MediaSessionSource {
     };
 
     private handleTrackUpdate = (e: YT.OnStateChangeEvent) => {
+        // YouTube repeats "ended" for the previous video after the next one
+        // was requested. A requested video can't end before it starts, so
+        // drop it here: it would clear the loading flag (the OS controls
+        // flick to paused) and skip a track.
+        if (e.data === YT.PlayerState.ENDED && this.loading) return;
+
         if (
             e.data === YT.PlayerState.PLAYING ||
             e.data === YT.PlayerState.PAUSED ||
